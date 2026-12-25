@@ -1,0 +1,202 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Stafette">
+<meta name="referrer" content="no-referrer">
+<link rel="apple-touch-icon" href="icon.png">
+<title>Stafette</title>
+<style>
+:root{color-scheme:light dark;--bg:#eef1f5;--card:#fff;--ink:#18212c;--mute:#566372;--line:#d3dbe4;--acc:#2b4bd8}
+@media(prefers-color-scheme:dark){:root{--bg:#11161d;--card:#1b232d;--ink:#e9eef4;--mute:#9aa9b9;--line:#2d3845;--acc:#4c6cf0}}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.45 -apple-system,system-ui,sans-serif}
+.screen{position:fixed;inset:0;display:flex;flex-direction:column;background:var(--bg);padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}
+header{display:flex;align-items:center;gap:8px;padding:10px 12px;border-bottom:1px solid var(--line)}
+h1{flex:1;margin:0;font-size:20px;letter-spacing:-.02em}
+button{font:inherit;font-size:15px;min-width:44px;min-height:44px;padding:8px 12px;border:1px solid var(--line);border-radius:10px;background:var(--card);color:var(--ink)}
+button.main{background:var(--acc);border-color:var(--acc);color:#fff;font-weight:600}
+button:disabled{opacity:.4}
+.scroll{flex:1;overflow:auto;padding:14px}
+.col{display:flex;flex-direction:column;gap:14px;width:100%;max-width:700px;margin:0 auto}
+.user{align-self:flex-end;max-width:85%;padding:9px 14px;border-radius:18px 18px 4px 18px;background:var(--acc);color:#fff}
+.bot{border-left:4px solid var(--c);padding-left:12px}
+.who{font-size:13px;font-weight:700;color:var(--c)}
+.txt{white-space:pre-wrap;overflow-wrap:anywhere}
+.note{font-size:13px;color:var(--mute);margin:0}
+footer{padding:10px 12px;border-top:1px solid var(--line)}
+footer .col{flex-direction:row;align-items:flex-end;gap:8px}
+#send{flex:none}
+textarea,input{display:block;width:100%;font:inherit;color:var(--ink);background:var(--card);border:1px solid var(--line);border-radius:10px;padding:9px 12px}
+textarea{resize:none;height:44px}
+.prov{display:flex;flex-direction:column;gap:8px;padding:12px;background:var(--card);border:1px solid var(--line);border-left:4px solid var(--c);border-radius:10px}
+.prov input{background:var(--bg)}
+.row{display:flex;align-items:center;gap:8px}
+.name{flex:1}
+label{font-size:13px;color:var(--mute)}
+a{color:var(--ink)}
+</style>
+</head>
+<body>
+<div class="screen">
+  <header><h1>Stafette</h1><button id="neu">Neuer Chat</button><button id="opt">Einstellungen</button></header>
+  <main class="scroll"><div class="col" id="log" aria-live="polite"></div></main>
+  <footer><div class="col"><textarea id="inp" rows="1" placeholder="Frag etwas …" aria-label="Nachricht"></textarea><button class="main" id="send">Senden</button></div></footer>
+</div>
+<div class="screen" id="settings" hidden>
+  <header><h1>Einstellungen</h1><button class="main" id="done">Fertig</button></header>
+  <div class="scroll"><div class="col">
+    <p class="note">Nummer 1 wird zuerst gefragt. Klappt es nicht, übernimmt der nächste. Anbieter ohne Schlüssel werden ausgelassen. Die Schlüssel werden nur auf diesem Gerät gespeichert.</p>
+    <div class="col" id="list"></div>
+  </div></div>
+</div>
+<script>
+const P={
+  claude:{name:'Claude',model:'claude-sonnet-5-6',color:'#c2603a',cost:'kostenpflichtig',keys:'https://platform.claude.com/settings/keys'},
+  openai:{name:'ChatGPT',model:'gpt-6.1-terra',color:'#0f8a6c',cost:'kostenpflichtig',keys:'https://platform.openai.com/api-keys',url:'https://api.openai.com/v1/chat/completions'},
+  gemini:{name:'Gemini',model:'gemini-flash-latest',color:'#3b74e8',cost:'mit Gratis-Stufe',keys:'https://aistudio.google.com/apikey'},
+  groq:{name:'Groq',model:'openai/gpt-oss-120b',color:'#d9472b',cost:'mit Gratis-Stufe',keys:'https://console.groq.com/keys',url:'https://api.groq.com/openai/v1/chat/completions'},
+  openrouter:{name:'OpenRouter',model:'openrouter/free',color:'#8457d6',cost:'mit Gratis-Modellen',keys:'https://openrouter.ai/settings/keys',url:'https://openrouter.ai/api/v1/chat/completions'}
+};
+const $=id=>document.getElementById(id);
+let S={keys:{},models:{},order:[],chat:[]};
+try{Object.assign(S,JSON.parse(localStorage.getItem('stafette'))||{})}catch(e){}
+S.order=[...new Set([...S.order,...Object.keys(P)])].filter(id=>P[id]);
+let busy=false;
+
+function save(){try{localStorage.setItem('stafette',JSON.stringify(S))}catch(e){alert('Speichern nicht möglich. Bist du im privaten Modus?')}}
+function el(tag,cls,text){const e=document.createElement(tag);if(cls)e.className=cls;if(text!=null)e.textContent=text;return e}
+const active=()=>S.order.filter(id=>(S.keys[id]||'').trim());
+
+function reason(status,msg){
+  if(status===402||status===429||/credit balance|quota|billing/i.test(msg))return 'Guthaben oder Limit aufgebraucht';
+  if(status===401||status===403||/api.?key/i.test(msg))return 'Schlüssel ungültig oder ohne Zugriff';
+  if(status===404)return 'Modell nicht gefunden (Modellnamen prüfen)';
+  if(status>=500)return 'Server gerade gestört';
+  return 'Fehler '+status+' '+msg.slice(0,120);
+}
+
+async function ask(id,history){
+  const p=P[id],key=S.keys[id].trim(),model=(S.models[id]||'').trim()||p.model;
+  const headers={'content-type':'application/json'};
+  let url=p.url,body,read;
+  if(id==='claude'){
+    url='https://api.anthropic.com/v1/messages';
+    Object.assign(headers,{'x-api-key':key,'anthropic-version':'2023-06-01','anthropic-dangerous-direct-browser-access':'true'});
+    body={model,max_tokens:8000,messages:history};
+    read=d=>d.content?.filter(b=>b.type==='text').map(b=>b.text).join('');
+  }else if(id==='gemini'){
+    url='https://generativelanguage.googleapis.com/v1beta/models/'+encodeURIComponent(model)+':generateContent';
+    headers['x-goog-api-key']=key;
+    body={contents:history.map(m=>({role:m.role==='user'?'user':'model',parts:[{text:m.content}]}))};
+    read=d=>d.candidates?.[0]?.content?.parts?.filter(t=>!t.thought).map(t=>t.text||'').join('');
+  }else{
+    headers.authorization='Bearer '+key;
+    body={model,messages:history};
+    read=d=>d.choices?.[0]?.message?.content;
+  }
+  const stop=new AbortController(),timer=setTimeout(()=>stop.abort(),90000);
+  try{
+    const r=await fetch(url,{method:'POST',headers,body:JSON.stringify(body),signal:stop.signal});
+    const d=await r.json().catch(e=>{if(e.name==='AbortError')throw e;return {}});
+    if(!r.ok)throw new Error(reason(r.status,String((Array.isArray(d)?d[0]?.error:d.error)?.message||'')));
+    const text=read(d);
+    if(!text)throw new Error('leere Antwort');
+    return {text,model:d.model||d.modelVersion||model};
+  }catch(e){
+    if(e.name==='AbortError')throw new Error('Zeitüberschreitung');
+    if(e.name==='TypeError')throw new Error('keine Verbindung');
+    throw e;
+  }finally{clearTimeout(timer)}
+}
+
+function render(pending){
+  const log=$('log');log.textContent='';
+  const list=pending?[...S.chat,pending]:S.chat;
+  if(!list.length)log.append(el('p','note',active().length?'Schreib unten deine erste Frage.':'Tippe zuerst auf „Einstellungen“ und trage mindestens einen Schlüssel ein.'));
+  for(const m of list){
+    if(m.role==='user'){log.append(el('div','user txt',m.content));continue}
+    const box=el('div','bot');box.style.setProperty('--c',P[m.by]?.color||'#888');
+    for(const s of m.skipped||[])box.append(el('div','note',s));
+    box.append(el('div','who',(P[m.by]?.name||'KI')+' ('+m.model+')'),el('div','txt',m.content));
+    log.append(box);
+  }
+  log.lastElementChild?.scrollIntoView({block:'start'});
+}
+
+function setBusy(v){busy=v;$('send').disabled=v;$('neu').disabled=v}
+
+async function send(){
+  const text=$('inp').value.trim();
+  if(!text||busy)return;
+  const ids=active();
+  if(!ids.length){openSettings();return}
+  setBusy(true);$('inp').value='';
+  const mine={role:'user',content:text};
+  render(mine);
+  const wait=el('div','note txt');$('log').append(wait);
+  let history=[...S.chat,mine].slice(-30);
+  while(history[0].role!=='user')history.shift();
+  history=history.map(({role,content})=>({role,content}));
+  const skipped=[];
+  for(const id of ids){
+    wait.textContent=[...skipped,P[id].name+' schreibt …'].join('\n');
+    wait.scrollIntoView({block:'end'});
+    try{
+      const a=await ask(id,history);
+      S.chat.push(mine,{role:'assistant',content:a.text,model:a.model,by:id,skipped});
+      save();render();setBusy(false);return;
+    }catch(e){skipped.push(P[id].name+' übersprungen: '+e.message)}
+  }
+  render();
+  $('log').append(el('div','note txt',['Keine Antwort erhalten.',...skipped].join('\n')));
+  $('log').lastElementChild.scrollIntoView({block:'end'});
+  $('inp').value=text;setBusy(false);
+}
+
+function field(label,type,value,hint,onChange){
+  const l=el('label','',label),i=el('input');
+  Object.assign(i,{type,value,placeholder:hint,autocomplete:'off',spellcheck:false});
+  i.setAttribute('autocapitalize','off');i.setAttribute('autocorrect','off');
+  i.oninput=()=>{onChange(i.value.trim());save()};
+  l.append(i);return l;
+}
+
+function renderList(){
+  $('list').textContent='';
+  S.order.forEach((id,i)=>{
+    const p=P[id],card=el('div','prov'),row=el('div','row'),name=el('div','name');
+    card.style.setProperty('--c',p.color);
+    name.append(el('b','',(i+1)+'. '+p.name),el('div','note',p.cost));
+    row.append(name);
+    for(const [d,sign,word] of [[-1,'↑','nach oben'],[1,'↓','nach unten']]){
+      const b=el('button','',sign);
+      b.setAttribute('aria-label',p.name+' '+word);
+      b.disabled=i+d<0||i+d>=S.order.length;
+      b.onclick=()=>{[S.order[i],S.order[i+d]]=[S.order[i+d],S.order[i]];save();renderList()};
+      row.append(b);
+    }
+    const link=el('a','','Schlüssel holen');
+    Object.assign(link,{href:p.keys,target:'_blank',rel:'noopener'});
+    card.append(row,
+      field('API-Schlüssel','password',S.keys[id]||'','hier einfügen',v=>S.keys[id]=v),
+      field('Modell','text',S.models[id]||'',p.model,v=>S.models[id]=v),
+      link);
+    $('list').append(card);
+  });
+}
+function openSettings(){renderList();$('settings').hidden=false}
+
+$('opt').onclick=openSettings;
+$('done').onclick=()=>{$('settings').hidden=true;render()};
+$('send').onclick=send;
+$('neu').onclick=()=>{if(S.chat.length&&confirm('Diesen Chat löschen?')){S.chat=[];save();render()}};
+$('inp').onkeydown=e=>{if(e.key==='Enter'&&(e.metaKey||e.ctrlKey))send()};
+render();
+</script>
+</body>
+</html>
